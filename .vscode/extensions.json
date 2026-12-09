@@ -1,1 +1,7 @@
-{"recommendations":["vscjava.vscode-java-pack","vscjava.vscode-maven","alexkrechik.cucumberautocomplete","shengchen.vscode-checkstyle"]}
+{
+  "recommendations": [
+    "ms-playwright.playwright",
+    "dbaeumer.vscode-eslint",
+    "esbenp.prettier-vscode"
+  ]
+}

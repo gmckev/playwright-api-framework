@@ -1,0 +1,16 @@
+{
+  "name": "playwright_api_framework",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "playwright test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3"
+  }
+}

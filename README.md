@@ -1,204 +1,84 @@
-# BoardGameGeek UI Acceptance Test Framework
+# Payment API tests
 
-A focused UI acceptance-test project for BoardGameGeek, built with Java 25, Selenium 4.54, Cucumber 7.34, JUnit Platform, PicoContainer, and Allure.
+API tests for the mock payment service, written in TypeScript with Playwright Test. Only Playwright's `request` API is used, so no browsers are needed.
 
-This repository is dedicated **exclusively to BoardGameGeek acceptance testing**.
+## Running the tests
 
-## Scenario
+You need Node.js 20 or newer.
 
-The acceptance scenario (`@acceptance`) performs the following flow:
+```bash
+npm ci
+npm test
+```
 
-1. Open BoardGameGeek (if Cloudflare shows a human verification, a person completes it manually).
-2. Accept the cookie consent banner, if one is shown.
-3. Sign in as the test user from the run configuration.
-4. Expand the left-hand menu to reveal **The Hotness** section.
-5. Store the three top-ranked games in that section that show an upward trend (in the test context).
-6. Add those games to the Collection.
-7. Open the Collection from the profile menu (the avatar button in the header).
-8. Verify that all three games are in the Collection (matched by BGG game id inside the collection table - the
-   Hotness sidebar of the Collection page does not count).
+By default the tests run against https://payment-testing-983614458473.europe-north1.run.app. Set `BASE_URL` to use a different deployment, and `ADMIN_KEY` if the reset key is different.
 
-Game names, ranks, and URLs are read dynamically from the live site; they are not hardcoded.
+Every test calls `POST /admin/reset` before it starts, so there is nothing to clean up between runs. To reset by hand:
 
-The smoke scenario (`@smoke`) opens the site, signs in and checks that The Hotness lists games.
+```bash
+curl -X POST https://payment-testing-983614458473.europe-north1.run.app/admin/reset \
+  -H "X-Admin-Key: admin-reset-key-qa-2026"
+```
 
-## Requirements
+When the run finishes, a small custom reporter prints every scenario code that was hit, followed by the total:
 
-- macOS on Apple Silicon or Intel
-- JDK 25
-- Maven 3.9+
-- Google Chrome (recommended) or Safari with Remote Automation enabled
-- Selenium Manager (bundled with Selenium) downloads the matching ChromeDriver; no extra setup
-- VS Code with Extension Pack for Java and Cucumber/Gherkin support
+```
+Unique codes: 31
+Total score: 100
+Tests: passed
+```
 
-## Configuration - one file
+A full run takes around 40 seconds. Some tests have to wait for payments to finish processing or for the account lockout to expire.
 
-Everything you choose before a run is in **`src/test/resources/junit-platform.properties`**:
+To run a single file: `npx playwright test tests/payments.spec.ts`
 
-| Section | Keys | Example |
+### Layout
+
+- `src/api.ts` - a small wrapper around Playwright's request context. Every response goes through it, and it logs the scenario code and reward.
+- `src/score-reporter.ts` - adds up the unique codes after the run.
+- `tests/auth.spec.ts` - login validation, account lockout, bearer token checks
+- `tests/payments.spec.ts` - create validation, lifecycle, FAIL_/SLOW_ recipients, idempotency, reading payments
+- `tests/rate-limits.spec.ts` - login rate limit, per-user/global payment limits, overload
+
+The GitHub Actions workflow in `.github/workflows/qa-tests.yml` resets the service, runs the tests and prints the score. Runs are queued so that two of them never hit the service at the same time.
+
+## Scenarios discovered
+
+| Scenario code | Points | How you triggered it |
 |---|---|---|
-| 1. Browser | `browser`, `headless` | `browser=SAFARI` |
-| 2. Test user | in `config/credentials.properties` (see below) | |
-| 3. What to run | `cucumber.filter.tags`, `cucumber.features` | `cucumber.filter.tags=@smoke` |
-| 4. Site, timeouts | `bgg.baseUrl`, `explicitWaitSeconds`, `cloudflareTimeoutSeconds`, ... | |
-| 5. Chrome (optional) | `chrome.binary`, `chrome.debugPort`, `chrome.profileDir` | |
+| happy_path_login | 1 | POST /login with alice@test.me / somepassword |
+| invalid_credentials | 2 | Right user, wrong password (401). Empty username and password gives the same code with a 400 |
+| invalid_username_format | 2 | Username that isn't an email, e.g. `not-an-email` |
+| unknown_username_domain | 4 | Valid email on another domain, e.g. `alice@gmail.com` |
+| username_too_long | 2 | Username over 100 characters |
+| account_locked | 3 | 5 wrong passwords in a row, then a 6th attempt (even with the right password) |
+| rate_limit_login | 5 | Logging in repeatedly from the same IP, using a different user each time so the lockout doesn't trigger first |
+| missing_auth_token | 2 | POST /payments without an Authorization header |
+| invalid_auth_token | 2 | A made-up token, the `Basic` scheme, or lowercase `bearer` |
+| happy_path_payment | 1 | Valid POST /payments (also amount 10000, the maximum) |
+| invalid_amount | 2 | Amount 0, or a required field missing |
+| negative_amount | 2 | Amount -5 |
+| insufficient_funds | 2 | Amount 10000.01 (returns 402) |
+| malformed_request | 2 | Broken JSON body, or amount sent as a string |
+| recipient_too_long | 2 | Recipient of 101 characters |
+| invalid_recipient | 3 | Recipient starting with INVALID_ (422) |
+| unknown_recipient | 3 | Recipient starting with FAKE_ (422) |
+| failed_recipient | 2 | Recipient starting with FAIL_ |
+| slow_recipient | 2 | Recipient starting with SLOW_ |
+| payment_status_created | 1 | GET the payment straight after creating it |
+| payment_status_in_progress | 1 | GET it again about a second later |
+| payment_status_completed | 1 | GET it once processing has finished |
+| payment_status_failed | 1 | GET a FAIL_ payment once processing has finished |
+| concurrency_duplicate | 12 | Two POSTs with the same uniqueId sent at the same time |
+| idempotency_conflict | 6 | Same uniqueId again after the first payment finished (with a different amount) |
+| invalid_payment_id | 2 | GET /payments/not-a-uuid |
+| payment_not_found | 2 | GET with a random UUID |
+| payment_unauthorized | 6 | GET another user's payment (returns the same 404 as a missing payment) |
+| rate_limit_payment | 5 | 15 GETs at once from one user (the burst is 5) |
+| rate_limit_global | 8 | 10 users sending 3 requests each at the same time (the global burst is 20) |
+| load_test_detected | 11 | 55 requests at once from one user (returns 503) |
+| **Total** | **100** | 31 unique codes |
 
-JUnit and Cucumber read this file themselves, so test selection needs no extra code. Any key can be
-overridden for a single run with `-Dkey=value`; the file stays unchanged.
+## Approach
 
-### Test user
-
-The configuration file is committed to git, so the password lives in a separate, git-ignored file:
-
-```bash
-cp config/credentials.properties.example config/credentials.properties
-```
-
-Then fill in `bgg.username` and `bgg.password` in `config/credentials.properties`.
-
-For CI, use environment variables `BGG_USERNAME` / `BGG_PASSWORD` or `-Dbgg.username` / `-Dbgg.password`.
-Order of precedence: `-D` > environment variables > `config/credentials.properties`.
-A different file can be passed with `-Dcredentials.file=/path/to/file`.
-
-### What to run: tags and feature files
-
-| Tag | Scenario | Feature file |
-|---|---|---|
-| `@acceptance` | The acceptance scenario from the assignment (default) | `features/BoardGameGeek.feature` |
-| `@smoke` | Quick check: site opens, the test user signs in, The Hotness is shown | `features/BoardGameGeekSmoke.feature` |
-
-In the configuration file:
-
-```properties
-# only smoke
-cucumber.filter.tags=@smoke
-# both
-cucumber.filter.tags=@smoke or @acceptance
-# a commented-out line = every scenario
-#cucumber.filter.tags=@acceptance
-
-# one feature file
-cucumber.features=classpath:features/BoardGameGeekSmoke.feature
-# one scenario, by its line number
-cucumber.features=src/test/resources/features/BoardGameGeek.feature:9
-```
-
-Keep exactly one active (uncommented) line per key. In `.properties` files a `#` only starts a comment at
-the beginning of a line - text after a value becomes part of the value.
-
-When `cucumber.features` is set, Cucumber logs *"Discovering tests using the cucumber.features property.
-Other discovery selectors are ignored!"* - that is expected. The tag filter still applies on top of it, so
-if nothing runs, check that the tags and the feature file match.
-
-Keep `cucumber.junit-platform.discovery.as-root-engine=false` in the file: it makes Cucumber start only
-through `runners.TestRunner`, otherwise `cucumber.features` would run every scenario twice.
-
-## Run
-
-From the project root (the directory containing `pom.xml`):
-
-```bash
-mvn clean test                                          # as configured in the file
-mvn clean test -Dcucumber.filter.tags=@smoke            # smoke only, this run
-mvn clean test -Dbrowser=SAFARI                         # another browser, this run
-mvn clean test -Dcucumber.filter.tags="@smoke or @acceptance" -Dbrowser=CHROME
-```
-
-The first log lines of each scenario show the effective configuration (browser, where the test user came
-from, tags and feature files) - check them when a run does not do what you expected.
-
-Safari does not support headless mode through Apple's safaridriver. Headless Chrome cannot be used when a
-Cloudflare check appears.
-
-## Cloudflare
-
-Cloudflare may show a human verification ("Just a moment…", "Verify you are human", or the Russian
-"Один момент…" / "Выполнение проверки"). The framework never solves or bypasses it; a person does:
-
-1. **Chrome** is started *without* Selenium (own temporary profile, remote-debugging port). A browser launched by
-   ChromeDriver is flagged as automated, so the verification usually cannot be completed in it.
-2. Complete the verification in that window. The framework polls the DevTools endpoint until the BoardGameGeek page
-   is open and its title is no longer a challenge title (up to `cloudflareTimeoutSeconds`, default 300).
-3. Only then ChromeDriver attaches to the running browser, and the scenario continues. The challenge is checked
-   again before login/navigation interactions in case Cloudflare appears later.
-
-**Safari** cannot be attached this way: the framework starts it normally and waits for you to complete the
-challenge in the visible window. If Safari shows the automation-session warning, choose **Continue session**.
-
-Headless Chrome cannot be used when a verification appears.
-
-If a scenario fails, the Cucumber report contains a screenshot and the page HTML.
-
-## Cookie windows
-
-BGG shows several cookie/consent windows a few seconds apart (a bar at the bottom, then a dialog in the middle).
-After the homepage opens the test waits up to `consent.firstWindowSeconds` (10) for the first window and, after
-closing one, up to `consent.nextWindowSeconds` (8) for the next. Windows that appear later - for example together
-with the login form - are closed before every click and every input.
-
-Windows are recognised by their wording (cookie / consent / privacy in English, Russian and Latvian) and an
-"Accept / Agree / Allow / Принять / Согласиться / Piekrītu ..." button, or a close (×) button.
-
-If a window covers the page and the test does not recognise it:
-1. the log says so and the window's HTML is attached to the Allure report;
-2. close it manually in the browser - the test waits up to `manualActionTimeoutSeconds` (120) and then carries
-   on by itself, including filling in and submitting the login form again if the window interrupted it;
-3. send the attached HTML so the window can be added to the framework.
-
-## Chrome options
-
-`chrome.binary` (path to Chrome), `chrome.debugPort` (0 = free port) and `chrome.profileDir` (a persistent
-profile keeps the Cloudflare clearance between runs, but then the browser may already be signed in to BGG and
-the login step will not find a Sign in control - sign out first).
-
-## Reports
-
-### Allure HTML report
-
-```bash
-mvn clean test; mvn allure:report     # the report is built even when tests failed (note the ';')
-open target/site/allure-maven-plugin/index.html
-```
-
-or build it and open it in the browser in one go:
-
-```bash
-mvn allure:serve
-```
-
-`allure:report` writes a single self-contained `index.html` (`allure.singleFile=true` in `pom.xml`), so it
-opens straight from disk and can be sent as one file. The first run downloads the Allure 3 report generator
-(and the Node.js it needs) into `.allure/` in the project folder; nothing has to be installed. Without internet
-access on that first run the report cannot be built.
-
-What the report shows:
-- every Gherkin step, and inside it the page-object actions annotated with `@Step` (e.g. *Sign in as the test
-  user*, *Open the game page https://...*); cookie windows that were closed and the manual Cloudflare check are
-  recorded as steps too;
-- labels from the Gherkin tags - epic / feature / story / severity (`@allure.label.epic:BoardGameGeek`,
-  `@critical`, ...), so the *Behaviors* tab groups scenarios;
-- attachments: the run configuration of every scenario, a screenshot and the page HTML on failure, and the HTML
-  of any window that covered the page and was not recognised.
-
-`@Step` works through AspectJ load-time weaving: `pom.xml` starts the tests with
-`-javaagent:aspectjweaver-<version>.jar`, and `src/test/resources/META-INF/aop.xml` limits weaving to this
-project's packages plus Allure's aspects (`io.qameta.allure.aspects`). Since Allure 3 those are plain `@Aspect`
-classes that the weaver has to complete; without that include every `@Step` method fails with
-`NoSuchMethodError: StepsAspects.aspectOf()`.
-
-### Other reports
-
-- Cucumber HTML: `target/cucumber-report.html`
-- Cucumber JSON: `target/cucumber-report.json`
-- Allure raw results: `target/allure-results`
-- Maven Surefire: `target/surefire-reports/`
-
-## Known live-site dependency
-
-BoardGameGeek can change its frontend markup. The menu toggle, The Hotness section, login form, add-to-Collection control and Collection navigation locators are centralized in `src/main/java/bgg/pages/` and must be validated against the current live DOM. Successful compilation does not prove that the external flow passes.
-
-When the Hotness step cannot find three rising games, the failure message lists the examined items with the detected trend and the HTML of the first item - use it to adjust `BggHotnessSection` / `utils/TrendDetector`.
-
-On the homepage The Hotness is a row of cards; the trend is the icon in each card's rank badge (`fa-caret-up` rising, `fa-caret-down` falling, `fa-minus` unchanged, `fa-circle` new). The detector reads such markers as whole words; of image/sprite URLs it uses only the file name (BGG thumbnail paths are random hashes), and of the visible text only short badge-like lines (a card description such as "Gain +3 coins" is not a trend).
-
-The Collection is server-side state: if a game is already in the account's Collection (for example from an earlier run), the scenario logs it and continues instead of failing on a missing "Add to Collection" button.
+I started by calling every endpoint with curl and noting the scenario code and reward on each response, including the errors, so I knew what to aim for before writing any tests. I then grouped the checks into ten tests by area: login, lockout, auth, validation, lifecycle, special recipients, idempotency, access, and rate limits. Most of the tests are table-driven, so one test can go through several inputs. All requests go through a small wrapper that logs the scenario headers, and a custom reporter adds up the unique codes at the end of the run. The hardest part was timing: `payment_status_created` only shows up if you read the payment right after creating it, and a duplicate uniqueId gives `concurrency_duplicate` when both requests are sent together but `idempotency_conflict` once the first payment is done. The global limit can't be reached from one user, because the per-user limit stops you first, so that test logs in ten users and sends a few requests from each at once. A few other things I noticed: the admin reset clears rate limits and lockouts but not used uniqueIds, so every run generates new keys, while a uniqueId rejected with INVALID_ or FAKE_ can be used again. Another user's payment and a wrong email domain return exactly the same response as a missing payment and a wrong password, so only the scenario code tells them apart. The tests run one at a time because the rate limits and the reset are shared, and parallel runs would get in each other's way.

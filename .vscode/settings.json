@@ -1,11 +1,6 @@
 {
-    "java.configuration.updateBuildConfiguration": "automatic",
-    "java.import.maven.enabled": true,
-    "files.encoding": "utf8",
-    "editor.formatOnSave": true,
-    "cucumberautocomplete.steps": [
-        "src/test/java/**/*.java"
-    ],
-    "cucumberautocomplete.syncfeatures": "src/test/resources/features/**/*.feature",
-    "java.compile.nullAnalysis.mode": "automatic"
+  "files.encoding": "utf8",
+  "editor.formatOnSave": true,
+  "typescript.tsdk": "node_modules/typescript/lib",
+  "playwright.reuseBrowser": false
 }

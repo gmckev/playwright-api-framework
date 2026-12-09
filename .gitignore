@@ -1,18 +1,5 @@
-target/
-.idea/
-.vscode/*.log
+node_modules/
+test-results/
+playwright-report/
 .DS_Store
-*.iml
-allure-results/
-allure-report/
-.classpath
-.project
-.settings/
-bin/
-*.log
 .env
-config/credentials.properties
-.allure/
-# Claude Code local state
-.claude/settings.local.json
-.claude/*.lock
